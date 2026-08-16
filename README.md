@@ -1,4 +1,5 @@
 # Semiconductor Wafer Image Restoration
+### AI-Based Restoration of Degraded Images for Semiconductor Inspection
 **Team:** SSTP Crusaders &nbsp;|&nbsp; **Best PSNR: 75.39 dB** &nbsp;|&nbsp; **Model: LayerWise NAFNet (43.09M params)**
 
 ---
