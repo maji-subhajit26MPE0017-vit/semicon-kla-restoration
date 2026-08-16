@@ -115,7 +115,7 @@ dataset/
 ```
 
 ### 3. Download the trained weights
-> [nafnet_layerwise_best.pth — Google Drive](https://drive.google.com/PLACEHOLDER)
+> [nafnet_layerwise_best.pth — GitHub Releases](https://github.com/maji-subhajit26MPE0017-vit/semicon-kla-restoration/releases/download/v1.0.0/nafnet_layerwise_best.pth)
 
 Place the `.pth` file in the `checkpoints/` folder.
 
