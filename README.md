@@ -1,5 +1,4 @@
 # Semiconductor Wafer Image Restoration
-### SEMICON India Hackathon 2026 — KLA Track Submission
 **Team:** SSTP Crusaders &nbsp;|&nbsp; **Best PSNR: 75.39 dB** &nbsp;|&nbsp; **Model: LayerWise NAFNet (43.09M params)**
 
 ---
