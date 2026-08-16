@@ -34,7 +34,6 @@ predictions/
 *.zip
 
 # Local submission files (submit directly, not via git)
-SSTP_Crusaders_KLA_PS01.pdf
 SSTP_Crusaders_KLA_Outputs.zip
 
 # Temp scripts

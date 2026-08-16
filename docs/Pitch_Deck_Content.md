@@ -1,7 +1,7 @@
 # SEMICON India Hackathon 2026 — Pitch Deck Content
 **Team Name:** SSTP Crusaders
 **Track:** KLA Track (Problem Statement 01)
-**File Name Requirement:** `SSTP_Crusaders_KLA_PS01.pdf`
+**File Name Requirement:** `SSTP_Crusaders_PS01.pdf`
 **Max length:** 8-9 slides
 
 *Copy and paste the text below into your PowerPoint/Google Slides presentation. Use a clean, professional template (e.g., dark blue/black background with white text, or clean white with KLA blue accents).*
@@ -13,10 +13,9 @@
 **Subtitle:** LayerWise NAFNet for Joint Denoising and Super-Resolution
 **Team:** SSTP Crusaders
 **Members:** 
-- [Your Name] – AI Architect & Lead Researcher
-- [Other Member Name] – [Role]
-**Institution:** [Your College/University Name]
-**Contact:** [Your Email / Phone]
+- Maji Subhajit – AI Architect & Lead Researcher
+**Institution:** Vellore Institute of Technology (VIT)
+**Contact:** maji.subhajit@vit.edu
 
 ---
 

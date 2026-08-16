@@ -67,7 +67,7 @@ semicon-kla-restoration/
 ├── evaluate.py                          # Full evaluation with TTA and sliding window
 ├── dataset.py                           # Universal dataset loader
 ├── requirements.txt                     # Python dependencies
-├── SSTP_Crusaders_Technical_Report.pdf  # Complete technical report (12 pages)
+├── SSTP_Crusaders_Technical_Report.pdf  # Technical report (IEEE 2-column format)
 ├── SSTP_Crusaders_Technical_Report.tex  # Technical report LaTeX source
 ├── standalone_train_kla_model.ipynb     # Google Colab training notebook
 ├── generate_training_chart.py           # Regenerate the training convergence chart
@@ -198,7 +198,7 @@ The core insight: semiconductor images contain **different types of noise at dif
 
 **1. Layer-Wise Recalibration** — an independent learned gate at each encoder stage that examines the current feature map and decides which channels to amplify or suppress. It operates at that specific resolution, so it can learn to target speckle at fine scale and Gaussian noise at coarse scale as separate tasks within one network.
 
-**2. Asymmetric Depth** — encoder block counts `[2, 2, 4, 8]` concentrate capacity at the deepest stage (largest receptive field), where the holistic scene context needed for noise estimation lives.
+**2. Asymmetric Depth** — encoder block counts `[2, 2, 4, 8]` concentrate capacity at the deepest stage (largest receptive field), where the full-scene context needed for noise estimation lives.
 
 **3. Integrated Super-Resolution** — PixelShuffle 2× is built into the final network layer so denoising and upsampling are jointly optimised from the first training step, not pipelined separately.
 
@@ -236,7 +236,7 @@ Total Loss = Charbonnier(pred, gt)  +  0.01 × EdgeLoss(pred, gt)  +  0.01 × Fr
 
 ## Technical Report
 
-The full 12-page technical report covering the problem statement, architecture design decisions, mathematical derivations, and experimental observations is included:
+The full technical report (IEEE 2-column format) covering the problem statement, architecture design decisions, mathematical derivations, and experimental observations is included:
 
 📄 [SSTP_Crusaders_Technical_Report.pdf](SSTP_Crusaders_Technical_Report.pdf)
 

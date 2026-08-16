@@ -62,7 +62,7 @@ We integrated a \textit{LayerWiseRecalibration} block at each encoder depth. Thi
 Instead of pipelining a denoiser followed by an upsampler, which causes errors to compound, we embedded a PixelShuffle(2) block directly as the final layer. This allows the network to jointly optimize denoising and upsampling in a single forward pass, penalizing errors directly in the 256$\times$256 target space.
 
 \subsection{Asymmetric Depth}
-We allocated blocks asymmetrically across encoder stages: $[2, 2, 4, 8]$. The deepest stage receives the most blocks, concentrating capacity where the network's receptive field is largest and holistic scene understanding is required. Combined with a width of 64 channels, the model contains 43.09 million parameters.
+We allocated blocks asymmetrically across encoder stages: $[2, 2, 4, 8]$. The deepest stage receives the most blocks, concentrating capacity where the network's receptive field is largest and full-scene noise estimation is required. Combined with a width of 64 channels, the model contains 43.09 million parameters.
 
 \section{Training Configuration}
 The model was trained on 3,200 image pairs. Random cropping (128$\times$128) and $D_4$ dihedral group augmentations (rotations and flips) were applied, generating approximately 30$\times$ effective data variety.
