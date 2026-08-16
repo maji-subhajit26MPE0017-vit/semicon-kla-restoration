@@ -1,3 +1,18 @@
+"""
+infer.py — LayerWise NAFNet Inference Script
+SSTP Crusaders | SEMICON India Hackathon 2026 | KLA Track
+
+Usage:
+  # Run on an entire folder of images:
+  python infer.py --input_dir path/to/noisy/images --output_dir path/to/results
+
+  # Run on a single image with side-by-side comparison:
+  python infer.py --mode single --input path/to/image.npy --output comparison.png
+
+  Works with any image format: .npy, .png, .jpg, .tif
+  Works with any value range:  0-1 float, 0-255 uint8, 0-65535 uint16
+"""
+
 import argparse
 import os
 import time
@@ -8,135 +23,164 @@ import numpy as np
 from pathlib import Path
 from tqdm import tqdm
 
-from models import NAFNet, LayerWiseNAFNet, Restormer, ResUNet
+from models import LayerWiseNAFNet
 
 
-def load_model(model_name, weights_path, device):
-    if model_name == 'nafnet':
-        model = NAFNet(in_c=1, out_c=1, width=32).to(device)
-    elif model_name == 'nafnet_layerwise':
-        model = LayerWiseNAFNet(in_c=1, out_c=1, width=32).to(device)
-    elif model_name == 'restormer':
-        model = Restormer(in_c=1, out_c=1, dim=32).to(device)
-    else:
-        model = ResUNet(in_c=1, out_c=1, features=32).to(device)
-    model.load_state_dict(torch.load(weights_path, map_location=device))
+def load_model(weights_path, device, width=64):
+    """Load the LayerWise NAFNet model from a checkpoint file."""
+    model = LayerWiseNAFNet(
+        in_c=1, out_c=1,
+        width=width,
+        middle_blk_num=2,
+        enc_blk_nums=[2, 2, 4, 8],
+        dec_blk_nums=[2, 2, 2, 2]
+    ).to(device)
+
+    ckpt = torch.load(weights_path, map_location=device)
+    if isinstance(ckpt, dict) and 'state_dict' in ckpt:
+        ckpt = ckpt['state_dict']
+    model.load_state_dict(ckpt)
     model.eval()
+    total = sum(p.numel() for p in model.parameters())
+    print(f"[Model] Loaded LayerWiseNAFNet | width={width} | {total/1e6:.2f}M params")
     return model
 
 
-def infer_single(model, img_path, device):
-    """Load a single image (.npy or .png/.jpg) and run model inference."""
+def load_image(img_path):
+    """
+    Load any image format (.npy, .png, .jpg, .tif) and return
+    a float32 numpy array normalised to [0, 1].
+    """
     if img_path.endswith('.npy'):
         arr = np.load(img_path).astype(np.float32)
-        # Normalize if needed (raw floats or 0-255 uint8 stored as float)
-        if arr.max() > 1.0:
-            arr = arr / 255.0
     else:
-        arr = cv2.imread(img_path, cv2.IMREAD_GRAYSCALE).astype(np.float32) / 255.0
+        arr = cv2.imread(img_path, cv2.IMREAD_UNCHANGED)
+        if arr is None:
+            raise IOError(f"Cannot read image: {img_path}")
+        arr = arr.astype(np.float32)
 
-    inp = torch.from_numpy(arr).unsqueeze(0).unsqueeze(0).to(device)
+    # Normalise to [0, 1] based on actual data range
+    if arr.max() > 255.0:
+        arr /= 65535.0      # 16-bit
+    elif arr.max() > 1.0:
+        arr /= 255.0        # 8-bit
+
+    return arr
+
+
+def infer_image(model, arr, device):
+    """
+    Run the model on a single 2D image array (H x W, float32 in [0,1]).
+    Returns a uint8 numpy array (0-255).
+    """
+    # Add batch and channel dims: (1, 1, H, W)
+    inp = torch.from_numpy(arr[np.newaxis, np.newaxis, ...]).to(device)
     with torch.no_grad():
         out = model(inp)
     out_np = out.squeeze().cpu().numpy()
-    out_np = np.clip(out_np * 255.0, 0, 255).astype(np.uint8)
-    return out_np
+    return np.clip(out_np * 255.0, 0, 255).astype(np.uint8)
 
 
-def run_batch(args):
+def run_batch(args, model, device):
     """Run inference over an entire folder and save predictions."""
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    print(f"\n🚀 Running batch inference on: {device}")
-
-    model = load_model(args.model, args.weights, device)
-
-    # Find all test files (support .npy, .png, .jpg, .tif)
-    extensions = ['*.npy', '*.png', '*.jpg', '*.tif', '*.tiff']
+    extensions = ['*.npy', '*.png', '*.jpg', '*.jpeg', '*.tif', '*.tiff']
     test_files = []
     for ext in extensions:
-        test_files += glob.glob(os.path.join(args.input_dir, '**', ext), recursive=True)
         test_files += glob.glob(os.path.join(args.input_dir, ext))
-    test_files = sorted(list(set(test_files)))
+        test_files += glob.glob(os.path.join(args.input_dir, '**', ext), recursive=True)
+    test_files = sorted(set(test_files))
 
-    if len(test_files) == 0:
-        print(f"❌ No test files found in: {args.input_dir}")
+    if not test_files:
+        print(f"[ERROR] No images found in: {args.input_dir}")
         return
 
-    print(f"📂 Found {len(test_files)} test files.")
-
+    print(f"[INFO] Found {len(test_files)} images to process")
     os.makedirs(args.output_dir, exist_ok=True)
-    os.makedirs(os.path.join(args.output_dir, 'npy'), exist_ok=True)
-    os.makedirs(os.path.join(args.output_dir, 'png'), exist_ok=True)
 
     total_time = 0.0
-    for path in tqdm(test_files, desc="Inferring"):
-        fname = os.path.basename(path)
-        stem = Path(fname).stem
+    for path in tqdm(test_files, desc="Restoring"):
+        stem = Path(path).stem
+        try:
+            arr = load_image(path)
+        except Exception as e:
+            print(f"[WARN] Skipping {path}: {e}")
+            continue
 
         t0 = time.time()
-        restored = infer_single(model, path, device)
-        t1 = time.time()
-        total_time += (t1 - t0)
+        restored = infer_image(model, arr, device)
+        total_time += time.time() - t0
 
-        # Save as .npy (required for evaluation)
-        np.save(os.path.join(args.output_dir, 'npy', f'{stem}.npy'), restored)
-        # Save as .png for visual inspection
-        cv2.imwrite(os.path.join(args.output_dir, 'png', f'{stem}.png'), restored)
+        # Save .npy (primary evaluation format for hackathon)
+        np.save(os.path.join(args.output_dir, f'{stem}.npy'), restored)
+        # Save .png for visual inspection
+        cv2.imwrite(os.path.join(args.output_dir, f'{stem}.png'), restored)
 
     avg_ms = (total_time / len(test_files)) * 1000
-    print(f"\n✅ Inference complete!")
-    print(f"   Processed  : {len(test_files)} images")
-    print(f"   Avg latency: {avg_ms:.2f} ms/image")
-    print(f"   Results saved to: {args.output_dir}/")
+    print(f"\n[DONE] Inference complete!")
+    print(f"       Processed   : {len(test_files)} images")
+    print(f"       Avg latency : {avg_ms:.2f} ms/image")
+    print(f"       Output dir  : {args.output_dir}/")
 
 
-def run_single(args):
-    """Run inference on a single image and save side-by-side comparison."""
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    model = load_model(args.model, args.weights, device)
-
-    if args.input.endswith('.npy'):
-        img = np.load(args.input).astype(np.float32)
-        if img.max() > 1.0:
-            img = img / 255.0
-        img_uint8 = (img * 255).astype(np.uint8)
-    else:
-        img_uint8 = cv2.imread(args.input, cv2.IMREAD_GRAYSCALE)
-        img = img_uint8.astype(np.float32) / 255.0
+def run_single(args, model, device):
+    """Run inference on one image and save a side-by-side comparison PNG."""
+    arr = load_image(args.input)
+    img_uint8 = (arr * 255).astype(np.uint8)
 
     t0 = time.time()
-    inp = torch.from_numpy(img).unsqueeze(0).unsqueeze(0).to(device)
-    with torch.no_grad():
-        out = model(inp)
-    t1 = time.time()
+    restored = infer_image(model, arr, device)
+    elapsed = (time.time() - t0) * 1000
 
-    restored = np.clip(out.squeeze().cpu().numpy() * 255.0, 0, 255).astype(np.uint8)
-    print(f"⚡ Inference Time: {(t1 - t0) * 1000:.2f} ms")
+    print(f"[INFO] Inference time: {elapsed:.2f} ms")
 
-    # Resize input to match output for side-by-side
+    # Resize input to match output resolution for side-by-side display
     if img_uint8.shape != restored.shape:
         img_uint8 = cv2.resize(img_uint8, (restored.shape[1], restored.shape[0]))
 
     combined = np.concatenate((img_uint8, restored), axis=1)
     cv2.imwrite(args.output, combined)
-    print(f"💾 Saved side-by-side comparison to: {args.output}")
+    np.save(args.output.replace('.png', '.npy'), restored)
+    print(f"[DONE] Side-by-side saved: {args.output}")
+    print(f"       Restored .npy saved: {args.output.replace('.png', '.npy')}")
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description='LayerWiseNAFNet Inference — KLA SEMICON Hackathon')
-    parser.add_argument('--model', type=str, default='nafnet_layerwise',
-                        choices=['nafnet', 'nafnet_layerwise', 'restormer', 'resunet'])
-    parser.add_argument('--weights', type=str, default='checkpoints/nafnet_layerwise_final.pth')
-    parser.add_argument('--mode', type=str, default='batch', choices=['single', 'batch'])
-    # Batch mode
-    parser.add_argument('--input_dir', type=str, default='data/test', help='Folder of noisy test images')
-    parser.add_argument('--output_dir', type=str, default='predictions', help='Output folder for predictions')
-    # Single mode
-    parser.add_argument('--input', type=str, default=None, help='Single input image path')
-    parser.add_argument('--output', type=str, default='output.png', help='Output comparison image')
+    parser = argparse.ArgumentParser(
+        description='LayerWiseNAFNet Inference — SEMICON India Hackathon 2026',
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter
+    )
+    parser.add_argument('--weights',   type=str, default='checkpoints/nafnet_layerwise_best.pth',
+                        help='Path to the trained model checkpoint (.pth file)')
+    parser.add_argument('--width',     type=int, default=64,
+                        help='Model width — must match what you trained with')
+    parser.add_argument('--mode',      type=str, default='batch', choices=['single', 'batch'],
+                        help='batch: process a folder | single: process one image')
+    # Batch mode arguments
+    parser.add_argument('--input_dir', type=str, default='dataset/Test_NoisyLR',
+                        help='[batch] Folder of noisy test images')
+    parser.add_argument('--output_dir',type=str, default='predictions',
+                        help='[batch] Folder to save restored predictions')
+    # Single image arguments
+    parser.add_argument('--input',     type=str, default=None,
+                        help='[single] Path to one input image')
+    parser.add_argument('--output',    type=str, default='restored_comparison.png',
+                        help='[single] Path to save the side-by-side comparison PNG')
     args = parser.parse_args()
 
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    print(f"[INFO] Device: {device}")
+
+    if not os.path.isfile(args.weights):
+        print(f"[ERROR] Checkpoint not found: {args.weights}")
+        print("        Download it from the Google Drive link in README.md")
+        exit(1)
+
+    model = load_model(args.weights, device, width=args.width)
+
     if args.mode == 'batch':
-        run_batch(args)
+        run_batch(args, model, device)
     else:
-        run_single(args)
+        if not args.input:
+            print("[ERROR] --input is required in single mode")
+            exit(1)
+        run_single(args, model, device)
