@@ -1,0 +1,837 @@
+%%writefile models/nafnet.py
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+class SimpleGate(nn.Module):
+    def forward(self, x):
+        x1, x2 = x.chunk(2, dim=1)
+        return x1 * x2
+
+class SimplifiedChannelAttention(nn.Module):
+    def __init__(self, c):
+        super().__init__()
+        self.avg_pool = nn.AdaptiveAvgPool2d(1)
+        self.conv = nn.Conv2d(c, c, 1, 1, 0, bias=True)
+
+    def forward(self, x):
+        out = self.avg_pool(x)
+        out = self.conv(out)
+        return x * out
+
+class NAFBlock(nn.Module):
+    def __init__(self, c):
+        super().__init__()
+        self.layer_norm = nn.LayerNorm(c)
+        self.conv1 = nn.Conv2d(c, c * 2, 1, 1, 0, bias=True)
+        self.dwconv = nn.Conv2d(c * 2, c * 2, 3, 1, 1, groups=c * 2, bias=True)
+        self.sg = SimpleGate()
+        self.sca = SimplifiedChannelAttention(c)
+        self.conv2 = nn.Conv2d(c, c, 1, 1, 0, bias=True)
+
+        self.norm2 = nn.LayerNorm(c)
+        self.conv3 = nn.Conv2d(c, c * 2, 1, 1, 0, bias=True)
+        self.conv4 = nn.Conv2d(c, c, 1, 1, 0, bias=True)
+
+        self.beta = nn.Parameter(torch.zeros((1, c, 1, 1)), requires_grad=True)
+        self.gamma = nn.Parameter(torch.zeros((1, c, 1, 1)), requires_grad=True)
+
+    def forward(self, x):
+        # LayerNorm expects (B, H, W, C) so we permute
+        b, c, h, w = x.shape
+        out = x.permute(0, 2, 3, 1)
+        out = self.layer_norm(out)
+        out = out.permute(0, 3, 1, 2)
+
+        out = self.conv1(out)
+        out = self.dwconv(out)
+        out = self.sg(out)
+        out = self.sca(out)
+        out = self.conv2(out)
+
+        x = x + out * self.beta
+
+        out = x.permute(0, 2, 3, 1)
+        out = self.norm2(out)
+        out = out.permute(0, 3, 1, 2)
+        out = self.conv3(out)
+        out = self.sg(out)
+        out = self.conv4(out)
+
+        x = x + out * self.gamma
+        return x
+
+class NAFNet(nn.Module):
+    """
+    Nonlinear Activation Free Network (NAFNet)
+    Tailored for high-speed wafer image restoration.
+    """
+    def __init__(self, in_c=1, out_c=1, width=32, middle_blk_num=1, enc_blk_nums=[1, 1, 1, 1], dec_blk_nums=[1, 1, 1, 1]):
+        super().__init__()
+
+        self.intro = nn.Conv2d(in_c, width, 3, 1, 1, bias=True)
+        self.encoders = nn.ModuleList()
+        self.downs = nn.ModuleList()
+
+        chan = width
+        for num in enc_blk_nums:
+            self.encoders.append(nn.Sequential(*[NAFBlock(chan) for _ in range(num)]))
+            self.downs.append(nn.Conv2d(chan, chan * 2, 2, 2))
+            chan = chan * 2
+
+        self.middle_blks = nn.Sequential(*[NAFBlock(chan) for _ in range(middle_blk_num)])
+
+        self.decoders = nn.ModuleList()
+        self.ups = nn.ModuleList()
+
+        for num in dec_blk_nums:
+            self.ups.append(nn.Sequential(
+                nn.Conv2d(chan, chan * 2, 1, bias=False),
+                nn.PixelShuffle(2)
+            ))
+            chan = chan // 2
+            self.decoders.append(nn.Sequential(*[NAFBlock(chan) for _ in range(num)]))
+
+        self.ending = nn.Conv2d(width, out_c, 3, 1, 1, bias=True)
+
+    def forward(self, x):
+        x = self.intro(x)
+        encs = []
+
+        for encoder, down in zip(self.encoders, self.downs):
+            x = encoder(x)
+            encs.append(x)
+            x = down(x)
+
+        x = self.middle_blks(x)
+
+        for decoder, up, enc_skip in zip(self.decoders, self.ups, encs[::-1]):
+            x = up(x)
+            x = x + enc_skip
+            x = decoder(x)
+
+        x = self.ending(x)
+        return x
+
+-----
+%%writefile models/nafnet_layerwise.py
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from .nafnet import NAFBlock
+
+
+class LayerWiseRecalibration(nn.Module):
+    """
+    Per-scale adaptive channel recalibration.
+    Unlike a global SE block, this operates independently at each encoder depth,
+    letting the model learn which frequency bands carry speckle vs. Gaussian noise
+    at that particular resolution level.
+    """
+    def __init__(self, channels, reduction=4):
+        super().__init__()
+        mid = max(channels // reduction, 4)
+        self.gate = nn.Sequential(
+            nn.AdaptiveAvgPool2d(1),
+            nn.Conv2d(channels, mid, 1, bias=True),
+            nn.GELU(),
+            nn.Conv2d(mid, channels, 1, bias=True),
+            nn.Sigmoid()
+        )
+
+    def forward(self, x):
+        return x * self.gate(x)
+
+
+class LayerWiseNAFNet(nn.Module):
+    """
+    LayerWiseNAFNet — SSTP Crusaders, SEMICON India Hackathon 2026.
+
+    Extends NAFNet with:
+    1. Layer-wise recalibration at each encoder stage (handles scale-specific noise types).
+    2. Integrated PixelShuffle 2x super-resolution in the final output block.
+    3. Configurable width for model capacity tuning.
+    """
+    def __init__(
+        self,
+        in_c=1, out_c=1,
+        width=64,                          # increased from 48 → more capacity
+        middle_blk_num=2,                  # increased from 1
+        enc_blk_nums=[2, 2, 4, 8],        # deeper encoder blocks
+        dec_blk_nums=[2, 2, 2, 2],        # deeper decoder blocks
+    ):
+        super().__init__()
+
+        self.intro = nn.Conv2d(in_c, width, 3, 1, 1, bias=True)
+
+        self.encoders   = nn.ModuleList()
+        self.downs      = nn.ModuleList()
+        self.layer_recs = nn.ModuleList()   # Layer-wise recalibrations
+
+        chan = width
+        for num in enc_blk_nums:
+            self.encoders.append(nn.Sequential(*[NAFBlock(chan) for _ in range(num)]))
+            self.layer_recs.append(LayerWiseRecalibration(chan))
+            self.downs.append(nn.Conv2d(chan, chan * 2, 2, 2))
+            chan *= 2
+
+        self.middle_blks = nn.Sequential(*[NAFBlock(chan) for _ in range(middle_blk_num)])
+        self.middle_rec  = LayerWiseRecalibration(chan)
+
+        self.decoders = nn.ModuleList()
+        self.ups      = nn.ModuleList()
+
+        for num in dec_blk_nums:
+            # PixelShuffle upsampling — no checkerboard artefacts unlike bilinear
+            self.ups.append(nn.Sequential(
+                nn.Conv2d(chan, chan * 2, 1, bias=False),
+                nn.PixelShuffle(2)
+            ))
+            chan //= 2
+            self.decoders.append(nn.Sequential(*[NAFBlock(chan) for _ in range(num)]))
+
+        # Final 2x super-resolution: 128x128 → 256x256
+        self.sr_up = nn.Sequential(
+            nn.Conv2d(width, width * 4, 3, 1, 1, bias=False),
+            nn.PixelShuffle(2)
+        )
+        self.ending = nn.Conv2d(width, out_c, 3, 1, 1, bias=True)
+
+    def forward(self, x):
+        x = self.intro(x)
+        enc_skips = []
+
+        for encoder, rec, down in zip(self.encoders, self.layer_recs, self.downs):
+            x = encoder(x)
+            x = rec(x)          # recalibrate at this scale
+            enc_skips.append(x)
+            x = down(x)
+
+        x = self.middle_blks(x)
+        x = self.middle_rec(x)
+
+        for decoder, up, skip in zip(self.decoders, self.ups, reversed(enc_skips)):
+            x = up(x)
+            x = x + skip        # residual skip connection
+            x = decoder(x)
+
+        # 2x super-resolution head
+        x = self.sr_up(x)
+        x = self.ending(x)
+        return x
+
+-----
+%%writefile dataset.py
+import os
+import glob
+import numpy as np
+import cv2
+import torch
+from torch.utils.data import Dataset
+from pathlib import Path
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Universal Auto-Configuring Dataset Loader
+# Team: SSTP Crusaders — SEMICON India Hackathon 2026
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _load_image_file(path):
+    """
+    Load any image file (.npy, .png, .jpg, .tif, 8-bit or 16-bit) and
+    return a float32 numpy array normalised to [0, 1].
+    Handles grayscale and RGB.
+    """
+    if path.endswith('.npy'):
+        arr = np.load(path)
+    else:
+        arr = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+        if arr is None:
+            raise IOError(f"Cannot read image: {path}")
+
+    arr = arr.astype(np.float32)
+
+    # Normalise based on actual dtype range
+    if arr.max() > 255.0:          # 16-bit (0-65535)
+        arr /= 65535.0
+    elif arr.max() > 1.0:          # 8-bit stored as float (0-255)
+        arr /= 255.0
+    # else already in [0,1]
+
+    return arr
+
+
+def _auto_detect_layout(root: Path):
+    """
+    Try multiple common dataset layouts and return (degraded_dir, clean_dir).
+    clean_dir is None when running in test/inference-only mode.
+    Supports:
+      - KLA official:    root/NoisyLR + root/GT
+      - Our synthetic:   root/degraded + root/clean
+      - Nested train:    root/train/NoisyLR + root/train/GT
+      - Single folder:   root/ (no paired GT — inference only)
+    """
+    candidates = [
+        (root,           'NoisyLR', 'GT'),
+        (root,           'degraded', 'clean'),
+        (root,           'input',   'target'),
+        (root,           'LR',      'HR'),
+        (root / 'train', 'NoisyLR', 'GT'),
+        (root / 'train', 'degraded', 'clean'),
+    ]
+
+    for base, deg_name, cln_name in candidates:
+        deg_dir = base / deg_name
+        cln_dir = base / cln_name
+        if deg_dir.exists() and cln_dir.exists():
+            return deg_dir, cln_dir
+
+    # Fallback: treat root itself as the degraded folder (inference only)
+    if root.exists():
+        return root, None
+
+    raise FileNotFoundError(f"No recognisable dataset structure found under: {root}")
+
+
+class UniversalRestorationDataset(Dataset):
+    """
+    Auto-configuring dataset for image restoration.
+
+    Automatically handles:
+    - Any image format: .npy, .png, .jpg, .tif, 8/16-bit
+    - Any value range:  0-1 float, 0-255 uint8, 0-65535 uint16
+    - Any channel count: grayscale → kept as 1ch; RGB → kept as 3ch
+    - Any resolution: random crop during training, full image during test
+    - Any dataset layout: KLA (GT/NoisyLR), generic (clean/degraded), nested
+
+    Args:
+        data_dir:    Root directory of the dataset.
+        is_train:    If True, applies augmentation and random cropping.
+        patch_size:  Random crop size during training (both axes).
+        augment:     Apply flip/rotate augmentation during training.
+    """
+
+    EXTENSIONS = ('*.npy', '*.png', '*.jpg', '*.jpeg', '*.tif', '*.tiff', '*.bmp')
+
+    def __init__(self, data_dir, is_train=True, patch_size=128, augment=True):
+        super().__init__()
+        self.is_train   = is_train
+        self.patch_size = patch_size
+        self.augment    = augment and is_train
+
+        root = Path(data_dir)
+        self.deg_dir, self.cln_dir = _auto_detect_layout(root)
+
+        # Gather all degraded files
+        self.deg_files = []
+        for ext in self.EXTENSIONS:
+            self.deg_files += glob.glob(str(self.deg_dir / ext))
+        self.deg_files = sorted(set(self.deg_files))
+
+        if len(self.deg_files) == 0:
+            raise RuntimeError(f"No image files found under: {self.deg_dir}")
+
+        # Probe channels from first image
+        sample = _load_image_file(self.deg_files[0])
+        self.channels = 1 if sample.ndim == 2 or sample.shape[-1] == 1 else 3
+
+        print(f"[Dataset] Found {len(self.deg_files)} images | "
+              f"Channels: {self.channels} | "
+              f"Mode: {'train (patch_size={})'.format(patch_size) if is_train else 'test (full image)'} | "
+              f"Layout: {self.deg_dir}")
+
+    def __len__(self):
+        return len(self.deg_files)
+
+    def _to_tensor(self, arr):
+        """HxW or HxWxC → CxHxW tensor."""
+        if arr.ndim == 2:
+            arr = arr[np.newaxis, ...]          # 1xHxW
+        else:
+            arr = arr.transpose(2, 0, 1)        # CxHxW
+        return torch.from_numpy(arr.copy())
+
+    def _random_crop(self, deg, cln):
+        """Paired random crop with boundary clamping."""
+        h_d, w_d = deg.shape[:2]
+        h_c, w_c = cln.shape[:2]
+        ps = self.patch_size
+
+        # Degrade may be 2x smaller than clean (SR case)
+        scale = h_c // h_d
+        ps_d  = ps
+        ps_c  = ps * scale
+
+        # Random top-left in degraded space
+        y = np.random.randint(0, max(1, h_d - ps_d))
+        x = np.random.randint(0, max(1, w_d - ps_d))
+
+        deg_patch = deg[y:y+ps_d, x:x+ps_d]
+        cln_patch = cln[y*scale:(y+ps_d)*scale, x*scale:(x+ps_d)*scale]
+        return deg_patch, cln_patch
+
+    def _augment(self, deg, cln):
+        """Paired augmentation: 4 rotations × 2 flips = 8 possibilities."""
+        k = np.random.randint(4)
+        deg = np.rot90(deg, k)
+        cln = np.rot90(cln, k)
+        if np.random.rand() > 0.5:
+            deg = np.fliplr(deg)
+            cln = np.fliplr(cln)
+        return deg, cln
+
+    def __getitem__(self, idx):
+        deg_path = self.deg_files[idx]
+        deg = _load_image_file(deg_path)
+
+        # Load paired clean image if available
+        if self.cln_dir is not None:
+            fname = Path(deg_path).name
+            cln_path = str(self.cln_dir / fname)
+            cln = _load_image_file(cln_path)
+        else:
+            cln = deg.copy()
+
+        # Random crop during training
+        if self.is_train:
+            deg, cln = self._random_crop(deg, cln)
+            if self.augment:
+                deg, cln = self._augment(deg, cln)
+
+        return self._to_tensor(deg), self._to_tensor(cln)
+
+
+# Keep old name as alias for backward compat with train.py
+WaferDataset = UniversalRestorationDataset
+
+-----
+%%writefile train.py
+import os
+import argparse
+import torch
+import torch.optim as optim
+from torch.utils.data import DataLoader
+from tqdm import tqdm
+
+from dataset import UniversalRestorationDataset
+from models import NAFNet, LayerWiseNAFNet, Restormer, ResUNet
+from utils import CombinedLoss, calculate_psnr, calculate_ssim
+
+
+def get_model(args, device):
+    name = args.model
+    w    = args.width
+
+    if name == 'nafnet':
+        model = NAFNet(in_c=1, out_c=1, width=w,
+                       enc_blk_nums=[1,1,1,1], dec_blk_nums=[1,1,1,1])
+    elif name == 'nafnet_layerwise':
+        model = LayerWiseNAFNet(
+            in_c=1, out_c=1, width=w,
+            middle_blk_num=2,
+            enc_blk_nums=[2, 2, 4, 8],
+            dec_blk_nums=[2, 2, 2, 2]
+        )
+    elif name == 'restormer':
+        model = Restormer(in_c=1, out_c=1, dim=w)
+    elif name == 'resunet':
+        model = ResUNet(in_c=1, out_c=1, features=w)
+    else:
+        raise ValueError(f"Unknown model: {name}")
+
+    total = sum(p.numel() for p in model.parameters())
+    print(f"[Model] {name} | width={w} | params={total/1e6:.2f}M")
+    return model.to(device)
+
+
+def train(args):
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    print(f"[Train] Device: {device}")
+
+    # ── Dataset ───────────────────────────────────────────────────────────
+    train_ds = UniversalRestorationDataset(
+        args.data_dir, is_train=True,
+        patch_size=args.patch_size, augment=True
+    )
+    loader = DataLoader(
+        train_ds, batch_size=args.batch_size,
+        shuffle=True, num_workers=2,
+        pin_memory=(device.type == 'cuda'),
+        drop_last=True
+    )
+
+    # ── Model, Loss, Optimiser ─────────────────────────────────────────────
+    model     = get_model(args, device)
+    criterion = CombinedLoss(alpha=0.01, beta=0.01).to(device)
+    optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
+
+    # Cosine with Warm Restarts — escapes local minima at epoch 10, 30, 70...
+    scheduler = optim.lr_scheduler.CosineAnnealingWarmRestarts(
+        optimizer, T_0=10, T_mult=2, eta_min=1e-6
+    )
+
+    # AMP scaler — only on CUDA, dramatically speeds up training
+    use_amp = (device.type == 'cuda')
+    scaler  = torch.amp.GradScaler('cuda') if use_amp else None
+
+    os.makedirs(args.save_dir, exist_ok=True)
+    best_psnr = 0.0
+
+    print(f"[Train] Starting {args.epochs} epochs | {len(train_ds)} samples | "
+          f"batch={args.batch_size} | patch={args.patch_size} | AMP={use_amp}")
+
+    for epoch in range(args.epochs):
+        model.train()
+        epoch_loss = 0.0
+        epoch_psnr = 0.0
+
+        pbar = tqdm(loader, desc=f"Epoch {epoch+1}/{args.epochs}")
+        for degraded, clean in pbar:
+            degraded = degraded.to(device, non_blocking=True)
+            clean    = clean.to(device, non_blocking=True)
+
+            optimizer.zero_grad(set_to_none=True)
+
+            if use_amp:
+                # Forward pass in float16 for speed
+                with torch.amp.autocast('cuda'):
+                    out = model(degraded)
+                # Loss in float32 for numerical stability
+                # (Charbonnier sqrt and FrequencyLoss FFT are sensitive)
+                loss = criterion(out.float(), clean.float())
+                scaler.scale(loss).backward()
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                out  = model(degraded)
+                loss = criterion(out, clean)
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+                optimizer.step()
+
+            # Guard against any remaining NaN
+            if torch.isnan(loss):
+                print("[WARN] NaN loss detected — skipping batch")
+                optimizer.zero_grad(set_to_none=True)
+                continue
+
+            epoch_loss += loss.item()
+            with torch.no_grad():
+                epoch_psnr += calculate_psnr(out.float(), clean.float(), data_range=255.0)
+
+            pbar.set_postfix({
+                'loss': f"{loss.item():.4f}",
+                'psnr': f"{epoch_psnr / (pbar.n + 1):.2f}",
+                'lr':   f"{optimizer.param_groups[0]['lr']:.2e}"
+            })
+
+        scheduler.step()
+
+        avg_loss = epoch_loss / len(loader)
+        avg_psnr = epoch_psnr / len(loader)
+        print(f"Epoch [{epoch+1}/{args.epochs}] Loss: {avg_loss:.4f}  PSNR: {avg_psnr:.2f} dB")
+
+        # Save best checkpoint by PSNR
+        if avg_psnr > best_psnr:
+            best_psnr = avg_psnr
+            torch.save(model.state_dict(),
+                       os.path.join(args.save_dir, f"{args.model}_best.pth"))
+            print(f"  [✓] New best PSNR: {best_psnr:.2f} dB — checkpoint saved")
+
+        if (epoch + 1) % args.save_freq == 0:
+            torch.save(model.state_dict(),
+                       os.path.join(args.save_dir, f"{args.model}_epoch_{epoch+1}.pth"))
+
+    torch.save(model.state_dict(),
+               os.path.join(args.save_dir, f"{args.model}_final.pth"))
+    print(f"[Train] Done. Best PSNR: {best_psnr:.2f} dB")
+    print(f"[Train] Weights saved to: {args.save_dir}/")
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(
+        description='SSTP Crusaders — Universal Image Restoration Trainer'
+    )
+    parser.add_argument('--data_dir',   type=str,   default='data')
+    parser.add_argument('--model',      type=str,   default='nafnet_layerwise',
+                        choices=['nafnet', 'nafnet_layerwise', 'restormer', 'resunet'])
+    parser.add_argument('--width',      type=int,   default=64)
+    parser.add_argument('--patch_size', type=int,   default=128)
+    parser.add_argument('--batch_size', type=int,   default=6)
+    parser.add_argument('--epochs',     type=int,   default=50)
+    parser.add_argument('--lr',         type=float, default=2e-4)
+    parser.add_argument('--save_dir',   type=str,   default='checkpoints')
+    parser.add_argument('--save_freq',  type=int,   default=10)
+    args = parser.parse_args()
+
+    train(args)
+
+-----
+%%writefile evaluate.py
+import argparse
+import os
+import sys
+import glob
+import time
+import numpy as np
+import torch
+import torch.nn.functional as F
+from pathlib import Path
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Universal Evaluation Engine — SSTP Crusaders
+# SEMICON India Hackathon 2026 | KLA Track
+#
+# X-Factor features:
+#   1. Auto-detects input format, channels, resolution, value range
+#   2. Auto-detects SR scale from model output vs input
+#   3. 8x Test-Time Augmentation (TTA) for maximum PSNR
+#   4. Sliding-window inference for arbitrarily large images (no OOM)
+#   5. Zero manual configuration required for any new dataset
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _load_raw(path):
+    """Load any image format and return float32 in [0,1]."""
+    if path.endswith('.npy'):
+        arr = np.load(path).astype(np.float32)
+    else:
+        import cv2
+        arr = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+        if arr is None:
+            raise IOError(f"Cannot read: {path}")
+        arr = arr.astype(np.float32)
+
+    if arr.max() > 255.0:
+        arr /= 65535.0
+    elif arr.max() > 1.0:
+        arr /= 255.0
+    return arr
+
+
+def _to_tensor(arr, device):
+    """HxW or HxWxC → 1xCxHxW tensor on device."""
+    if arr.ndim == 2:
+        t = torch.from_numpy(arr[np.newaxis, np.newaxis, ...])      # 1x1xHxW
+    else:
+        t = torch.from_numpy(arr.transpose(2, 0, 1)[np.newaxis, ...])  # 1xCxHxW
+    return t.to(device)
+
+
+def _tta_forward(model, tensor):
+    """
+    8x TTA: 4 rotations × 2 flips.
+    Applies each transform, runs the model, reverses the transform, averages.
+    """
+    results = []
+    for k in range(4):
+        for flip in [False, True]:
+            t = torch.rot90(tensor, k, [2, 3])
+            if flip:
+                t = torch.flip(t, [3])
+            with torch.no_grad():
+                out = model(t)
+            if flip:
+                out = torch.flip(out, [3])
+            out = torch.rot90(out, -k, [2, 3])
+            results.append(out)
+    return torch.stack(results).mean(dim=0)
+
+
+def _infer_tile(model, arr, device, use_tta, tile_size, overlap):
+    """
+    Sliding-window inference for arbitrary resolution inputs.
+    Tiles are blended with a linear overlap weighting to prevent seams.
+    """
+    h, w = arr.shape[:2]
+    tensor = _to_tensor(arr, device)
+
+    # Probe output size from a tiny forward pass to detect SR scale
+    with torch.no_grad():
+        probe = model(torch.zeros(1, tensor.shape[1], 16, 16, device=device))
+    sr_scale = probe.shape[2] // 16
+
+    out_h, out_w = h * sr_scale, w * sr_scale
+    n_ch = probe.shape[1]
+
+    out_arr    = np.zeros((n_ch, out_h, out_w), dtype=np.float64)
+    weight_map = np.zeros((n_ch, out_h, out_w), dtype=np.float64)
+
+    stride    = tile_size - overlap
+    out_tile  = tile_size * sr_scale
+    out_over  = overlap * sr_scale
+
+    # Cosine blending window — smooth weight that tapers at edges
+    win1d  = np.hanning(tile_size + 2)[1:-1].astype(np.float32)
+    win2d  = np.outer(win1d, win1d)                                # (tile, tile)
+    win_sr = np.kron(win2d, np.ones((sr_scale, sr_scale)))         # (out_tile, out_tile)
+
+    for y in range(0, max(h - overlap, 1), stride):
+        y = min(y, h - tile_size)
+        for x in range(0, max(w - overlap, 1), stride):
+            x = min(x, w - tile_size)
+            tile = arr[y:y+tile_size, x:x+tile_size]
+            t    = _to_tensor(tile, device)
+
+            if use_tta:
+                out = _tta_forward(model, t)
+            else:
+                with torch.no_grad():
+                    out = model(t)
+
+            out_np = out.squeeze(0).cpu().numpy()                  # CxH'xW'
+            oy, ox = y * sr_scale, x * sr_scale
+
+            out_arr[:, oy:oy+out_tile, ox:ox+out_tile]    += out_np * win_sr
+            weight_map[:, oy:oy+out_tile, ox:ox+out_tile] += win_sr
+
+    weight_map = np.where(weight_map == 0, 1, weight_map)
+    result = (out_arr / weight_map).squeeze()
+    return np.clip(result * 255.0, 0, 255).astype(np.uint8)
+
+
+def load_model(weights, device):
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    sys.path.insert(0, script_dir)
+    from models import LayerWiseNAFNet
+
+    model = LayerWiseNAFNet(
+        in_c=1, out_c=1, width=64,
+        middle_blk_num=2,
+        enc_blk_nums=[2, 2, 4, 8],
+        dec_blk_nums=[2, 2, 2, 2]
+    )
+    ckpt = torch.load(weights, map_location=device)
+    # Handle both raw state_dict and wrapped checkpoints
+    if isinstance(ckpt, dict) and 'state_dict' in ckpt:
+        ckpt = ckpt['state_dict']
+    model.load_state_dict(ckpt)
+    model.eval().to(device)
+    return model
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description='SSTP Crusaders — Universal Semiconductor Image Restoration'
+    )
+    parser.add_argument('--input_dir',  required=True,
+                        help='Folder of noisy/degraded input images')
+    parser.add_argument('--output_dir', required=True,
+                        help='Folder to write restored images')
+    parser.add_argument('--weights',    default=os.path.join(
+                            os.path.dirname(os.path.abspath(__file__)),
+                            'checkpoints', 'nafnet_layerwise_best.pth'),
+                        help='Path to .pth weights file')
+    parser.add_argument('--tile_size',  type=int,  default=128,
+                        help='Tile size for large-image inference')
+    parser.add_argument('--overlap',    type=int,  default=16,
+                        help='Tile overlap (pixels)')
+    parser.add_argument('--no_tta',    action='store_true',
+                        help='Disable TTA (faster but lower PSNR)')
+    args = parser.parse_args()
+
+    if not os.path.isdir(args.input_dir):
+        sys.exit(f"[ERROR] input_dir not found: {args.input_dir}")
+    if not os.path.isfile(args.weights):
+        sys.exit(f"[ERROR] weights not found: {args.weights}\n"
+                 f"        Download from Google Drive link in README.md")
+
+    os.makedirs(args.output_dir, exist_ok=True)
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+
+    print(f"\n{'='*60}")
+    print(f"  SSTP Crusaders — Semiconductor Image Restoration")
+    print(f"{'='*60}")
+    print(f"  Device  : {device}")
+    print(f"  TTA     : {'OFF' if args.no_tta else 'ON (8x)'}")
+    print(f"  Tile    : {args.tile_size}px | Overlap: {args.overlap}px")
+    print(f"{'='*60}\n")
+
+    model = load_model(args.weights, device)
+
+    exts   = ['*.npy','*.png','*.jpg','*.jpeg','*.tif','*.tiff','*.bmp']
+    files  = sorted({f for e in exts for f in
+                     glob.glob(os.path.join(args.input_dir, '**', e), recursive=True) +
+                     glob.glob(os.path.join(args.input_dir, e))})
+    if not files:
+        sys.exit(f"[ERROR] No images found in: {args.input_dir}")
+
+    print(f"[INFO] {len(files)} images to process\n")
+
+    total_t = 0.0
+    for i, fpath in enumerate(files):
+        stem = Path(fpath).stem
+        try:
+            arr = _load_raw(fpath)
+        except Exception as e:
+            print(f"[WARN] Skipping {fpath}: {e}")
+            continue
+
+        t0 = time.time()
+        restored = _infer_tile(
+            model, arr, device,
+            use_tta=not args.no_tta,
+            tile_size=args.tile_size,
+            overlap=args.overlap
+        )
+        total_t += time.time() - t0
+
+        # Save .npy (primary evaluation format)
+        np.save(os.path.join(args.output_dir, f'{stem}.npy'), restored)
+        # Save .png for visual inspection
+        try:
+            import cv2
+            cv2.imwrite(os.path.join(args.output_dir, f'{stem}.png'),
+                        restored if restored.ndim == 2 else restored.transpose(1, 2, 0))
+        except Exception:
+            pass
+
+        if (i + 1) % 50 == 0 or (i + 1) == len(files):
+            print(f"[INFO] {i+1}/{len(files)} done | "
+                  f"avg {total_t/(i+1)*1000:.1f} ms/img")
+
+    print(f"\n{'='*60}")
+    print(f"  DONE — {len(files)} images restored")
+    print(f"  Avg latency : {total_t/len(files)*1000:.1f} ms/image")
+    print(f"  Output dir  : {args.output_dir}")
+    print(f"{'='*60}\n")
+
+
+if __name__ == '__main__':
+    main()
+
+-----
+!python train.py --data_dir dataset/train --model nafnet_layerwise --epochs 50 --batch_size 8 --width 48 --patch_size 128 --lr 2e-4 --save_dir checkpoints
+
+# Verify if the checkpoints directory was created after training
+!ls -F /content/
+-----
+import os, torch, numpy as np
+import sys
+sys.path.insert(0, '/content')
+from models import LayerWiseNAFNet
+
+device = torch.device('cuda')
+model = LayerWiseNAFNet(in_c=1, out_c=1, width=48, enc_blk_nums=[2,2,2,2], dec_blk_nums=[2,2,2,2])
+model.load_state_dict(torch.load('checkpoints/nafnet_layerwise_final.pth'))
+model.eval().to(device)
+
+os.makedirs('predictions', exist_ok=True)
+import glob
+test_files = sorted(glob.glob('dataset/Test_NoisyLR/*.npy'))
+print(f"Running inference on {len(test_files)} test images...")
+
+with torch.no_grad():
+    for path in test_files:
+        arr = np.load(path).astype(np.float32) / 255.0
+        inp = torch.from_numpy(arr).unsqueeze(0).unsqueeze(0).to(device)
+        out = model(inp).squeeze().cpu().numpy()
+        out = np.clip(out * 255.0, 0, 255).astype(np.uint8)
+        fname = os.path.basename(path)
+        np.save(f'predictions/{fname}', out)
+
+print("Inference complete!")
+-----

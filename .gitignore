@@ -1,0 +1,30 @@
+# Environments
+__pycache__/
+*.pyc
+.env
+venv/
+env/
+
+# Datasets
+dataset/
+data/
+sample_data/
+Test_NoisyLR/
+
+# Checkpoints and Heavy Weights (GitHub 100MB Limit)
+checkpoints/*.pth
+*.pth
+
+# IDE and OS
+.vscode/
+.idea/
+.DS_Store
+__MACOSX/
+.ipynb_checkpoints/
+.gemini/
+tmp/
+
+# Outputs
+predictions/
+*.zip
+*.log

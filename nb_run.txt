@@ -1,0 +1,59 @@
+import os
+os.makedirs('models', exist_ok=True)
+os.makedirs('utils', exist_ok=True)
+-----
+!pip install gdown torch torchvision numpy opencv-python scikit-image tqdm matplotlib tensorboard
+
+# from google.colab import drive
+# drive.mount('/content/drive')
+# os.makedirs('/content/drive/MyDrive/KLA_Checkpoints', exist_ok=True)
+
+-----
+# Download Dataset
+import os
+if not os.path.exists('dataset'):
+    os.makedirs('dataset', exist_ok=True)
+    !gdown --folder 1VKiFW-kDk9-q5XRPu3nrl08OM94EwzV6 -O dataset
+    !unzip -q -n dataset/train.zip -d dataset/  # Extract the training set
+    !unzip -q -n dataset/Test_NoisyLR.zip -d dataset/ # Extract the test set
+-----
+!python train.py --data_dir dataset/train --model nafnet_layerwise --epochs 50 --batch_size 8 --width 48 --patch_size 128 --lr 2e-4 --save_dir checkpoints
+
+# Verify if the checkpoints directory was created after training
+!ls -F /content/
+-----
+from google.colab import files
+files.download('checkpoints/nafnet_layerwise_final.pth')
+-----
+import os, torch, numpy as np
+import sys
+sys.path.insert(0, '/content')
+from models import LayerWiseNAFNet
+
+device = torch.device('cuda')
+model = LayerWiseNAFNet(in_c=1, out_c=1, width=48, enc_blk_nums=[2,2,2,2], dec_blk_nums=[2,2,2,2])
+model.load_state_dict(torch.load('checkpoints/nafnet_layerwise_final.pth'))
+model.eval().to(device)
+
+os.makedirs('predictions', exist_ok=True)
+import glob
+test_files = sorted(glob.glob('dataset/Test_NoisyLR/*.npy'))
+print(f"Running inference on {len(test_files)} test images...")
+
+with torch.no_grad():
+    for path in test_files:
+        arr = np.load(path).astype(np.float32) / 255.0
+        inp = torch.from_numpy(arr).unsqueeze(0).unsqueeze(0).to(device)
+        out = model(inp).squeeze().cpu().numpy()
+        out = np.clip(out * 255.0, 0, 255).astype(np.uint8)
+        fname = os.path.basename(path)
+        np.save(f'predictions/{fname}', out)
+
+print("Inference complete!")
+-----
+import shutil
+shutil.make_archive('predictions', 'zip', 'predictions')
+files.download('predictions.zip')
+
+
+-----
