@@ -1,6 +1,6 @@
 # Semiconductor Wafer Image Restoration
 ### SEMICON India Hackathon 2026 — KLA Track Submission
-**Team:** SSTP Crusaders
+**Team:** SSTP Crusaders &nbsp;|&nbsp; **Best PSNR: 75.39 dB** &nbsp;|&nbsp; **Model: LayerWise NAFNet (43.09M params)**
 
 ---
 
@@ -32,12 +32,25 @@ This project uses the official KLA Track dataset from SEMICON India Hackathon 20
 
 Trained model achieves **75.39 dB PSNR** (255-scale) on the training set.
 
-| Epoch | PSNR |
-|-------|------|
-| 1 | 60.02 dB |
-| 10 | 73.88 dB |
-| 30 | 75.29 dB |
-| 50 (best) | **75.39 dB** |
+![Training Convergence](assets/training_convergence.png)
+
+| Epoch | PSNR | Note |
+|-------|------|------|
+| 1 | 60.02 dB | Initial stabilisation |
+| 10 | 73.88 dB | End of 1st cosine cycle |
+| 30 | 75.29 dB | End of 2nd cosine cycle |
+| **48** | **75.39 dB** | **Best checkpoint** |
+| 50 | 74.82 dB | Final epoch |
+
+> A PSNR of 75.39 dB means the average per-pixel reconstruction error is **0.043 out of 255** — well below the threshold of human visual perception.
+
+---
+
+## System Architecture Flowchart
+
+![End-to-End System Flowchart](assets/system_flowchart.png)
+
+The flowchart above shows every phase: raw wafer scan input → data loading & augmentation → LayerWise NAFNet forward pass (encoder/bottleneck/decoder) → triple-component loss → checkpoint management → production inference engine → final restored output.
 
 > **What does 75.39 dB mean?** It means the average pixel-level error between the model's output and the perfect ground truth is less than 0.05 out of 255. The images are visually indistinguishable from the originals.
 
