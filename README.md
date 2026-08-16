@@ -52,6 +52,8 @@ Trained model achieves **75.39 dB PSNR** (255-scale) on the training set.
 
 The flowchart covers all 7 phases end-to-end: raw wafer scan input → data loading & augmentation → LayerWise NAFNet (encoder with layer-wise recalibration → bottleneck → PixelShuffle decoder → SR head) → triple-component loss → checkpoint management → production sliding-window + TTA inference engine → final restored output.
 
+📋 **Detailed ASCII flowchart with full technical depth** (perfect on any screen): [docs/SYSTEM_FLOWCHART.txt](docs/SYSTEM_FLOWCHART.txt)
+
 ---
 
 ## Project Structure
@@ -67,12 +69,16 @@ semicon-kla-restoration/
 ├── SSTP_Crusaders_Technical_Report.pdf  # Complete technical report (12 pages)
 ├── SSTP_Crusaders_Technical_Report.tex  # Technical report LaTeX source
 ├── standalone_train_kla_model.ipynb     # Google Colab training notebook
-├── generate_flowchart.py                # Regenerate the architecture flowchart
+├── generate_flowchart.py                # Regenerate the architecture flowchart image
 ├── generate_training_chart.py           # Regenerate the training convergence chart
 │
 ├── assets/
-│   ├── system_flowchart.png             # End-to-end architecture flowchart
+│   ├── system_flowchart.png             # End-to-end architecture flowchart (image)
 │   └── training_convergence.png         # PSNR vs epoch training curve
+│
+├── docs/
+│   ├── SYSTEM_FLOWCHART.txt             # Full ASCII flowchart — all 7 phases in detail
+│   └── README.md                        # Documentation index
 │
 ├── models/
 │   ├── nafnet_layerwise.py              # Our custom model (LayerWiseNAFNet) ← primary

@@ -1,0 +1,405 @@
+
+================================================================================
+  END-TO-END SYSTEM FLOWCHART  —  LayerWise NAFNet
+  SEMICON India Hackathon 2026  |  KLA Track  |  Team: SSTP Crusaders
+  Best PSNR Achieved: 75.39 dB  |  Model: 43.09M params  |  GPU: NVIDIA T4
+================================================================================
+
+
+ ╔══════════════════════════════════════════════════════════════════════════╗
+ ║                     PHASE 1 — PROBLEM INPUT                            ║
+ ╚══════════════════════════════════════════════════════════════════════════╝
+
+        ┌─────────────────────────────┐        ┌───────────────────────────┐
+        │   NOISY LR WAFER SCAN       │        │  GROUND TRUTH (Training)  │
+        │  ─────────────────────────  │◄──────►│  ─────────────────────── │
+        │  Resolution : 128 × 128 px  │ paired │  Resolution : 256×256 px  │
+        │  Channels   : Grayscale     │        │  Channels   : Grayscale   │
+        │  Noise type : Poisson       │        │  Quality    : Clean       │
+        │               + Gaussian    │        │  Source     : Hi-fi optic │
+        └─────────────────────────────┘        └───────────────────────────┘
+                        │
+                        │  (degraded input fed to model)
+                        ▼
+
+
+ ╔══════════════════════════════════════════════════════════════════════════╗
+ ║                 PHASE 2 — DATA LOADING & AUGMENTATION                  ║
+ ╚══════════════════════════════════════════════════════════════════════════╝
+
+        ┌──────────────────────────────────────────────────────────────┐
+        │               UniversalRestorationDataset                    │
+        │  ──────────────────────────────────────────────────────────  │
+        │  • Auto-detects folder layout (NoisyLR/GT, LR/HR, etc.)      │
+        │  • Loads paired (degraded, clean) image pairs                │
+        │  • Random 128×128 patch crop from each image                 │
+        │  • 8-way geometric augmentation:                              │
+        │      0° / 90° / 180° / 270° rotation × horizontal flip       │
+        │  • Normalises pixel values to [0.0, 1.0] range               │
+        └──────────────────────────────────────────────────────────────┘
+                        │
+                        │  batch of (noisy_patch, gt_patch)  →  GPU
+                        ▼
+
+
+ ╔══════════════════════════════════════════════════════════════════════════╗
+ ║           PHASE 3 — LAYERWISE NAFNET ARCHITECTURE (43.09M params)      ║
+ ╚══════════════════════════════════════════════════════════════════════════╝
+
+   Input tensor shape: [B, 1, 128, 128]
+                        │
+                        ▼
+        ┌───────────────────────────────────┐
+        │         INTRO CONV                │
+        │   Conv2d(1→64, kernel=3, pad=1)   │
+        │   Output: [B, 64, 128, 128]       │
+        └───────────────────────────────────┘
+                        │
+                        ▼
+   ┌────────────────────────────────────────────────────────────────┐
+   │                    E N C O D E R                               │
+   │  (each stage: NAFBlocks → LayerWiseRecalibration → downsample) │
+   └────────────────────────────────────────────────────────────────┘
+
+        ┌─────────────────────────────────────────────────────┐  skip ─┐
+        │  ENCODER STAGE 1  (64 channels)                     │        │
+        │  ─────────────────────────────────────────────────  │        │
+        │  2 × NAFBlock(64ch)                                 │        │
+        │  └─ LayerNorm → Conv1×1 → DepthwiseConv             │        │
+        │     → SimpleGate → SCA → Conv1×1 + FFN branch       │        │
+        │  LayerWiseRecalibration(64ch):                       │        │
+        │  └─ AvgPool → Conv → GELU → Conv → Sigmoid × X      │        │
+        │  Strided Conv 2×2  →  64ch becomes 128ch             │        │
+        │  Output: [B, 128, 64, 64]                           │        │
+        └─────────────────────────────────────────────────────┘        │
+                        │                                               │
+                        ▼                                               │
+        ┌─────────────────────────────────────────────────────┐  skip ─┤
+        │  ENCODER STAGE 2  (128 channels)                    │        │
+        │  ─────────────────────────────────────────────────  │        │
+        │  2 × NAFBlock(128ch) + LayerWiseRecalibration(128)  │        │
+        │  Strided Conv 2×2  →  128ch becomes 256ch            │        │
+        │  Output: [B, 256, 32, 32]                           │        │
+        └─────────────────────────────────────────────────────┘        │
+                        │                                               │
+                        ▼                                               │
+        ┌─────────────────────────────────────────────────────┐  skip ─┤
+        │  ENCODER STAGE 3  (256 channels)                    │        │
+        │  ─────────────────────────────────────────────────  │        │
+        │  4 × NAFBlock(256ch) + LayerWiseRecalibration(256)  │        │
+        │  Strided Conv 2×2  →  256ch becomes 512ch            │        │
+        │  Output: [B, 512, 16, 16]                           │        │
+        └─────────────────────────────────────────────────────┘        │
+                        │                                               │
+                        ▼                                               │
+        ┌─────────────────────────────────────────────────────┐  skip ─┤
+        │  ENCODER STAGE 4  (512 channels)                    │        │
+        │  ─────────────────────────────────────────────────  │        │
+        │  8 × NAFBlock(512ch) + LayerWiseRecalibration(512)  │        │
+        │  Strided Conv 2×2  →  512ch becomes 1024ch           │        │
+        │  Output: [B, 1024, 8, 8]                            │        │
+        └─────────────────────────────────────────────────────┘        │
+                        │                                               │
+                        ▼                                               │
+   ┌────────────────────────────────────────────────────────────────┐   │
+   │                     B O T T L E N E C K                        │   │
+   └────────────────────────────────────────────────────────────────┘   │
+                                                                         │
+        ┌─────────────────────────────────────────────────────┐         │
+        │  BOTTLENECK  (1024 channels — deepest, widest view) │         │
+        │  ─────────────────────────────────────────────────  │         │
+        │  2 × NAFBlock(1024ch) + LayerWiseRecalibration      │         │
+        │  Largest receptive field — encodes global context   │         │
+        │  Tensor: [B, 1024, 8, 8]                            │         │
+        └─────────────────────────────────────────────────────┘         │
+                        │                                               │
+                        ▼                                               │
+   ┌────────────────────────────────────────────────────────────────┐   │
+   │                      D E C O D E R                             │   │
+   │     (each stage: PixelShuffle upsample → skip-add → NAFBlocks) │   │
+   └────────────────────────────────────────────────────────────────┘   │
+                                                                         │
+        ┌─────────────────────────────────────────────────────┐         │
+        │  DECODER STAGE 4                                    │◄────────┘ (skip from Enc.4)
+        │  ─────────────────────────────────────────────────  │
+        │  PixelShuffle(2)  →  1024ch upsample to 16×16       │
+        │  Add skip connection from Encoder Stage 4           │
+        │  2 × NAFBlock(512ch)                                │
+        │  Output: [B, 512, 16, 16]                           │
+        └─────────────────────────────────────────────────────┘
+                        │
+                        ▼
+        ┌─────────────────────────────────────────────────────┐
+        │  DECODER STAGE 3                                    │◄── (skip from Enc.3)
+        │  ─────────────────────────────────────────────────  │
+        │  PixelShuffle(2)  →  upsample to 32×32              │
+        │  Add skip connection from Encoder Stage 3           │
+        │  2 × NAFBlock(256ch)                                │
+        │  Output: [B, 256, 32, 32]                           │
+        └─────────────────────────────────────────────────────┘
+                        │
+                        ▼
+        ┌─────────────────────────────────────────────────────┐
+        │  DECODER STAGE 2                                    │◄── (skip from Enc.2)
+        │  ─────────────────────────────────────────────────  │
+        │  PixelShuffle(2)  →  upsample to 64×64              │
+        │  Add skip connection from Encoder Stage 2           │
+        │  2 × NAFBlock(128ch)                                │
+        │  Output: [B, 128, 64, 64]                           │
+        └─────────────────────────────────────────────────────┘
+                        │
+                        ▼
+        ┌─────────────────────────────────────────────────────┐
+        │  DECODER STAGE 1                                    │◄── (skip from Enc.1)
+        │  ─────────────────────────────────────────────────  │
+        │  PixelShuffle(2)  →  upsample to 128×128            │
+        │  Add skip connection from Encoder Stage 1           │
+        │  2 × NAFBlock(64ch)                                 │
+        │  Output: [B, 64, 128, 128]                          │
+        └─────────────────────────────────────────────────────┘
+                        │
+                        ▼
+        ┌─────────────────────────────────────────────────────┐
+        │         SUPER-RESOLUTION HEAD                       │
+        │  ─────────────────────────────────────────────────  │
+        │  Conv2d(64 → 256, kernel=3)                         │
+        │  PixelShuffle(2)  →  128×128 becomes 256×256        │
+        │  EndingConv: Conv2d(64 → 1, kernel=3)               │
+        │  Output tensor: [B, 1, 256, 256]  in [0, 1]         │
+        └─────────────────────────────────────────────────────┘
+                        │
+                        │  predicted clean image  [B, 1, 256, 256]
+                        ▼
+
+
+ ╔══════════════════════════════════════════════════════════════════════════╗
+ ║              PHASE 4 — LOSS COMPUTATION  (training only)               ║
+ ╚══════════════════════════════════════════════════════════════════════════╝
+
+   Compare prediction against ground truth [B, 1, 256, 256]:
+
+     ┌────────────────────────────────┐
+     │  CHARBONNIER LOSS  (weight=1)  │
+     │  ──────────────────────────── │
+     │  sqrt( (pred - gt)² + 1e-3² ) │
+     │  Smooth L1 — robust pixel acc  │
+     │  Primary driver of PSNR metric │
+     └────────────────────────────────┘
+                    +
+     ┌────────────────────────────────┐
+     │  SOBEL EDGE LOSS  (weight=0.01)│
+     │  ──────────────────────────── │
+     │  Apply Sobel Gx, Gy to pred   │
+     │  Apply Sobel Gx, Gy to gt     │
+     │  L1( grad(pred), grad(gt) )   │
+     │  Keeps circuit edges sharp     │
+     └────────────────────────────────┘
+                    +
+     ┌────────────────────────────────┐
+     │  FFT FREQ LOSS  (weight=0.01)  │
+     │  ──────────────────────────── │
+     │  |rfft2(pred)| vs |rfft2(gt)| │
+     │  L1 on 2D Fourier magnitudes  │
+     │  Recovers fine texture detail  │
+     └────────────────────────────────┘
+                    │
+                    ▼
+     Total Loss = Charb + 0.01×Edge + 0.01×FFT
+                    │
+                    ▼
+     AMP Scaler scales loss  →  loss.backward()
+                    │
+                    ▼
+     Gradient clip (L2 norm ≤ 1.0)  →  AdamW.step()
+     LR schedule: CosineAnnealingWarmRestarts(T0=10, T_mult=2)
+                    │
+                    └──►  Repeat for next batch / epoch
+
+
+ ╔══════════════════════════════════════════════════════════════════════════╗
+ ║                  PHASE 5 — CHECKPOINT MANAGEMENT                       ║
+ ╚══════════════════════════════════════════════════════════════════════════╝
+
+   After each epoch:
+        │
+        ├─── Compute avg. epoch PSNR on training outputs
+        │
+        ├─── [If PSNR > best so far]
+        │         └─── Save checkpoint:
+        │               checkpoints/nafnet_layerwise_best.pth
+        │               (contains model weights + epoch + PSNR)
+        │
+        └─── CosineAnnealingWarmRestarts adjusts LR:
+               • Cycle 1: Epochs  1–10   LR: 2e-4 → 0
+               • Cycle 2: Epochs 11–30   LR: 2e-4 → 0  (restart at Ep.11)
+               • Cycle 3: Epochs 31–50   LR: 2e-4 → 0  (restart at Ep.31)
+
+   Best checkpoint saved at: Epoch 48  →  PSNR = 75.39 dB
+
+
+ ╔══════════════════════════════════════════════════════════════════════════╗
+ ║              PHASE 6 — PRODUCTION INFERENCE ENGINE                     ║
+ ╚══════════════════════════════════════════════════════════════════════════╝
+
+   Load: checkpoints/nafnet_layerwise_best.pth
+   Load: any new wafer image (arbitrary resolution)
+                        │
+                        ▼
+        ┌───────────────────────────────────────────┐
+        │  AUTO FORMAT DETECTION                    │
+        │  • Accepts .npy, .png, .tif, .jpg         │
+        │  • Detects 8-bit vs 16-bit automatically  │
+        │  • Normalises to [0.0, 1.0]               │
+        └───────────────────────────────────────────┘
+                        │
+                        ▼
+        ┌───────────────────────────────────────────┐
+        │  SR SCALE AUTO-DETECTION                  │
+        │  • Runs model on dummy 16×16 input        │
+        │  • Measures output shape                  │
+        │  • Computes scale factor (e.g., 2×)       │
+        └───────────────────────────────────────────┘
+                        │
+                        ▼
+        ┌───────────────────────────────────────────┐
+        │  SLIDING WINDOW TILING                    │
+        │  • Tile size  : 128×128                   │
+        │  • Overlap    : 16 px on all sides        │
+        │  • Process each tile through the model    │
+        │  • Blend tiles with 2D Hanning (cosine)   │
+        │    window — maximum weight at tile centre │
+        │    zero weight at tile edges (no seams)   │
+        └───────────────────────────────────────────┘
+                        │
+                        ▼
+        ┌───────────────────────────────────────────┐
+        │  8× TEST-TIME AUGMENTATION (TTA)          │
+        │  For each tile, run model 8 times:        │
+        │    Aug 1: original                        │
+        │    Aug 2: flip horizontal                 │
+        │    Aug 3: rotate 90°                      │
+        │    Aug 4: rotate 90° + flip H             │
+        │    Aug 5: rotate 180°                     │
+        │    Aug 6: rotate 180° + flip H            │
+        │    Aug 7: rotate 270°                     │
+        │    Aug 8: rotate 270° + flip H            │
+        │  Inverse-transform each output            │
+        │  Average all 8 → +0.3 to +0.5 dB PSNR   │
+        └───────────────────────────────────────────┘
+                        │
+                        ▼
+        ┌───────────────────────────────────────────┐
+        │  RECONSTRUCT FULL IMAGE                   │
+        │  • Paste blended tiles into output canvas │
+        │  • Clip to [0, 1]  →  scale to [0, 255]  │
+        │  • Cast to uint8                          │
+        └───────────────────────────────────────────┘
+                        │
+                        ▼
+
+
+ ╔══════════════════════════════════════════════════════════════════════════╗
+ ║                       PHASE 7 — FINAL OUTPUT                           ║
+ ╚══════════════════════════════════════════════════════════════════════════╝
+
+        ┌────────────────────────────────────────────┐
+        │  RESTORED IMAGE  (.npy)                    │
+        │  ─────────────────────────────────────────  │
+        │  Shape    : (256, 256)  uint8               │
+        │  Format   : NumPy array saved as .npy       │
+        │  Purpose  : Hackathon official eval format  │
+        └────────────────────────────────────────────┘
+                         AND
+        ┌────────────────────────────────────────────┐
+        │  VISUAL PREVIEW  (.png)                    │
+        │  ─────────────────────────────────────────  │
+        │  Content  : Noisy input | Restored output   │
+        │  Layout   : Side-by-side comparison         │
+        │  Purpose  : Human visual inspection         │
+        └────────────────────────────────────────────┘
+
+
+================================================================================
+  KEY RESULTS SUMMARY
+================================================================================
+
+  Model           :  LayerWise NAFNet (custom)
+  Parameters      :  43.09 million
+  Training GPU    :  NVIDIA T4  16 GB  (Google Colab)
+  Training Time   :  ~100 minutes  (50 epochs)
+  Optimizer       :  AdamW  (lr=2e-4, weight_decay=1e-4)
+  LR Schedule     :  CosineAnnealingWarmRestarts (T0=10, T_mult=2)
+  Batch Size      :  6  (128×128 random crops)
+  Loss Function   :  Charbonnier + 0.01×Sobel + 0.01×FFT
+
+  Training Progress:
+  ┌────────┬────────────┬───────────────────────────────────────────────┐
+  │ Epoch  │  PSNR (dB) │ Notes                                         │
+  ├────────┼────────────┼───────────────────────────────────────────────┤
+  │   1    │   60.02    │ Initial (model stabilises)                    │
+  │   5    │   68.55    │ Rapid feature learning                        │
+  │  10    │   73.88    │ End of Cosine Cycle 1                         │
+  │  11    │   68.97    │ LR restart — expected dip, then re-climbs     │
+  │  23    │   74.37    │ New best in Cycle 2                           │
+  │  30    │   75.29    │ End of Cosine Cycle 2                         │
+  │  31    │   72.63    │ LR restart — expected dip                     │
+  │  48    │   75.39    │ *** ALL-TIME BEST — checkpoint saved ***       │
+  │  50    │   74.82    │ Final epoch                                   │
+  └────────┴────────────┴───────────────────────────────────────────────┘
+
+  Final PSNR   :  75.39 dB  (255-scale)
+  Pixel error  :  sqrt(10^(-75.39/10) × 255²) ≈ 0.043 out of 255
+  Meaning      :  Average per-pixel error < 1/20th of a shade
+
+================================================================================
+  NAFBlock Internal Structure (for one block)
+================================================================================
+
+  Input X  [B, C, H, W]
+       │
+       ├──────────────────────────────────────────────┐  (residual branch)
+       │                                              │
+       ▼                                              │
+  LayerNorm(X)                                        │
+       │                                              │
+       ▼                                              │
+  Conv1×1  (C → 2C)                                  │
+       │                                              │
+       ▼                                              │
+  DepthwiseConv 3×3                                   │
+       │                                              │
+       ▼                                              │
+  SimpleGate: split into [A, B] along channel dim    │
+             output = A × B  (replaces GELU)         │
+       │                                              │
+       ▼                                              │
+  Simplified Channel Attention (SCA):                │
+    global_avg = mean over H,W → Conv1×1 → scale X  │
+       │                                              │
+       ▼                                              │
+  Conv1×1  (C → C)                                   │
+       │                                              │
+       ▼                                              │
+  × β  (learnable scalar per channel)               │
+       │                                              │
+       ▼                                              │
+      (+)◄─────────────────────────────────────────────┘  add residual
+       │
+       ├──────────────────────────────────────────────┐  (FFN residual)
+       │                                              │
+       ▼                                              │
+  LayerNorm                                           │
+  Conv1×1 → SimpleGate → Conv1×1                     │
+  × γ  (learnable scalar)                            │
+       │                                              │
+       ▼                                              │
+      (+)◄─────────────────────────────────────────────┘  add residual
+       │
+       ▼
+  Output X  [B, C, H, W]
+
+================================================================================
+  Repository:  https://github.com/maji-subhajit26MPE0017-vit/semicon-kla-restoration
+  Report:      SSTP_Crusaders_Technical_Report.pdf
+  Notebook:    standalone_train_kla_model.ipynb  (Google Colab ready)
+================================================================================
