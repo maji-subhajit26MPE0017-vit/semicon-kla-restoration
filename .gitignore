@@ -11,7 +11,7 @@ dataset/
 data/
 sample_data/
 
-# Model Weights (>100MB — host on Google Drive instead)
+# Model Weights (>100MB — hosted on GitHub Releases)
 checkpoints/*.pth
 *.pth
 
@@ -32,3 +32,11 @@ Thumbs.db
 # Outputs
 predictions/
 *.zip
+
+# Local submission files (submit directly, not via git)
+SSTP_Crusaders_KLA_PS01.pdf
+SSTP_Crusaders_KLA_Outputs.zip
+
+# Temp scripts
+make_pdf.py
+upload_weights.py

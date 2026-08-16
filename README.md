@@ -77,6 +77,7 @@ semicon-kla-restoration/
 │
 ├── docs/
 │   ├── SYSTEM_FLOWCHART.txt             # End-to-end ASCII flowchart (all 7 phases)
+│   ├── Pitch_Deck_Content.md            # Hackathon pitch deck outline (9 slides)
 │   └── README.md                        # Documentation index
 │
 ├── models/
