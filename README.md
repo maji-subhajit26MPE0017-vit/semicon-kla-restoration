@@ -62,33 +62,41 @@ The full end-to-end architecture is documented as a detailed ASCII flowchart cov
 ```
 semicon-kla-restoration/
 │
-├── train.py                             # Training script
-├── infer.py                             # Run inference on new images
-├── evaluate.py                          # Full evaluation with TTA and sliding window
-├── dataset.py                           # Universal dataset loader
-├── requirements.txt                     # Python dependencies
+├── .gitignore
+├── README.md
+├── requirements.txt                      # Python dependencies
+│
+├── SSTP_Crusaders_PS01.pptx             # Final hackathon presentation
+├── SSTP_Crusaders_PS01.pdf              # Final presentation (PDF export)
 ├── SSTP_Crusaders_Technical_Report.pdf  # Technical report (IEEE 2-column format)
 ├── SSTP_Crusaders_Technical_Report.tex  # Technical report LaTeX source
+│
+├── train.py                             # Training script (AMP + CosineWarmRestarts)
+├── evaluate.py                          # Evaluation with TTA and overlap-weighted tiling
+├── infer.py                             # Inference — single image or batch folder
+├── dataset.py                           # Universal dataset loader
+├── generate_training_chart.py           # Reproduce the training convergence chart
 ├── standalone_train_kla_model.ipynb     # Google Colab training notebook
-├── generate_training_chart.py           # Regenerate the training convergence chart
 │
 ├── assets/
-│   └── training_convergence.png         # PSNR vs epoch training curve
+│   ├── training_convergence.png         # PSNR vs epoch training curve
+│   ├── pipeline.png                     # End-to-end architecture diagram
+│   └── comparison.png                   # Noisy vs restored visual comparison
 │
 ├── docs/
 │   ├── SYSTEM_FLOWCHART.txt             # End-to-end ASCII flowchart (all 7 phases)
 │   └── README.md                        # Documentation index
 │
 ├── models/
-│   ├── nafnet_layerwise.py              # Our custom model (LayerWiseNAFNet) ← primary
+│   ├── nafnet_layerwise.py              # LayerWiseNAFNet — our custom model ← primary
 │   ├── nafnet.py                        # Base NAFNet backbone
 │   ├── restormer.py                     # Alternative: Restormer
 │   ├── resunet.py                       # Alternative: ResUNet
 │   └── __init__.py
 │
 ├── utils/
-│   ├── losses.py                        # Charbonnier + Edge + Frequency loss
-│   ├── metrics.py                       # PSNR and SSIM calculation
+│   ├── losses.py                        # Charbonnier + Edge + Frequency combined loss
+│   ├── metrics.py                       # PSNR and SSIM calculation utilities
 │   └── __init__.py
 │
 └── checkpoints/

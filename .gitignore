@@ -1,41 +1,54 @@
-# Python
+# ─── Python ───────────────────────────────────────────────────────────────────
 __pycache__/
 *.py[cod]
+*.pyo
 *.egg-info/
 .env
 venv/
 env/
+.venv/
 
-# Datasets (too large for git)
+# ─── Datasets (too large for git — store on Drive/Kaggle) ─────────────────────
 dataset/
 data/
 sample_data/
 
-# Model Weights (>100MB — hosted on GitHub Releases)
+# ─── Model Weights (>100 MB — hosted on GitHub Releases) ──────────────────────
 checkpoints/*.pth
 *.pth
 
-# LaTeX build artifacts
+# ─── Inference Outputs (generated locally by infer.py / evaluate.py) ──────────
+predictions/
+*.npy
+restored_comparison.png
+
+# ─── Archives ─────────────────────────────────────────────────────────────────
+*.zip
+*.tar.gz
+*.tar.bz2
+
+# ─── LaTeX Build Artifacts ────────────────────────────────────────────────────
 *.aux
 *.log
 *.synctex.gz
+*.out
+*.fls
+*.fdb_latexmk
+*.bbl
+*.blg
 
-# IDE / OS
+# ─── IDE / OS Artifacts ───────────────────────────────────────────────────────
 .vscode/
 .idea/
 .DS_Store
 __MACOSX/
 Thumbs.db
+desktop.ini
 .ipynb_checkpoints/
 .gemini/
 
-# Outputs
-predictions/
-*.zip
-
-# Local submission files (submit directly, not via git)
-SSTP_Crusaders_KLA_Outputs.zip
-
-# Temp scripts
+# ─── Temporary / One-off Scripts ──────────────────────────────────────────────
 make_pdf.py
 upload_weights.py
+generate_pptx*.py
+scratch_*.py
