@@ -48,11 +48,12 @@ Trained model achieves **75.39 dB PSNR** (255-scale) on the training set.
 
 ## System Architecture Flowchart
 
-![End-to-End System Flowchart](assets/system_flowchart.png)
+The full end-to-end architecture is documented as a detailed ASCII flowchart covering all 7 phases:
 
-The flowchart covers all 7 phases end-to-end: raw wafer scan input → data loading & augmentation → LayerWise NAFNet (encoder with layer-wise recalibration → bottleneck → PixelShuffle decoder → SR head) → triple-component loss → checkpoint management → production sliding-window + TTA inference engine → final restored output.
+> Input → Data Loader → Encoder (4 stages + LayerWise Recalibration) → Bottleneck → Decoder (4 stages with PixelShuffle) → SR Head → Loss (Charbonnier + Sobel + FFT) → Checkpoint → Inference Engine → Output
 
-📋 **Detailed ASCII flowchart with full technical depth** (perfect on any screen): [docs/SYSTEM_FLOWCHART.txt](docs/SYSTEM_FLOWCHART.txt)
+📋 **[View full ASCII flowchart — docs/SYSTEM_FLOWCHART.txt](docs/SYSTEM_FLOWCHART.txt)**
+(Open Raw on GitHub for perfect monospace rendering)
 
 ---
 
@@ -69,15 +70,13 @@ semicon-kla-restoration/
 ├── SSTP_Crusaders_Technical_Report.pdf  # Complete technical report (12 pages)
 ├── SSTP_Crusaders_Technical_Report.tex  # Technical report LaTeX source
 ├── standalone_train_kla_model.ipynb     # Google Colab training notebook
-├── generate_flowchart.py                # Regenerate the architecture flowchart image
 ├── generate_training_chart.py           # Regenerate the training convergence chart
 │
 ├── assets/
-│   ├── system_flowchart.png             # End-to-end architecture flowchart (image)
 │   └── training_convergence.png         # PSNR vs epoch training curve
 │
 ├── docs/
-│   ├── SYSTEM_FLOWCHART.txt             # Full ASCII flowchart — all 7 phases in detail
+│   ├── SYSTEM_FLOWCHART.txt             # End-to-end ASCII flowchart (all 7 phases)
 │   └── README.md                        # Documentation index
 │
 ├── models/
