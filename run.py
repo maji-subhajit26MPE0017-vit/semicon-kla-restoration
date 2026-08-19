@@ -102,12 +102,8 @@ def _infer_tile(model, arr, device, use_tta, tile_size, overlap):
 
     weight_map = np.where(weight_map == 0, 1, weight_map)
     result = (out_arr / weight_map).squeeze()
-    
-    # Requirement: Output values are within [0,1] and contain no NaN or Inf values.
-    # Requirement: Outputs are grayscale arrays with shape (H, W) or (H, W, 1).
+    # Ensure output is float32 [0,1] without NaNs/Infs for final submission format
     result = np.clip(result, 0.0, 1.0).astype(np.float32)
-    
-    # Ensure there are no NaNs or Infs
     result = np.nan_to_num(result, nan=0.0, posinf=1.0, neginf=0.0)
     
     return result
@@ -158,7 +154,6 @@ def main():
         sys.exit(f"[ERROR] weights not found: {args.weights}\n"
                  f"        Make sure checkpoints/nafnet_layerwise_best.pth exists.")
 
-    # Requirement: It creates the output directory if it does not already exist.
     os.makedirs(args.output_dir, exist_ok=True)
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
@@ -172,8 +167,7 @@ def main():
 
     model = load_model(args.weights, device)
 
-    # Requirement: run.py reads all .npy files from the input directory.
-    # It says "from the input directory", we will check recursively just in case, but prioritize flat.
+    # Gather all input .npy files (flat first, fallback to recursive)
     files = sorted(glob.glob(os.path.join(args.input_dir, '*.npy')))
     if not files:
         # Fallback to recursive if empty
@@ -187,8 +181,7 @@ def main():
 
     total_t = 0.0
     for i, fpath in enumerate(files):
-        # Requirement: Each output has the same filename as its corresponding input.
-        # We use os.path.basename to ensure it's saved flat in the output_dir
+        # Preserve original filename for output
         filename = os.path.basename(fpath)
         
         try:
@@ -199,8 +192,6 @@ def main():
 
         t0 = time.time()
         
-        # Requirement: Outputs are grayscale arrays with shape (H, W) or (H, W, 1).
-        # Requirement: Output values are within [0,1] and contain no NaN or Inf values.
         restored = _infer_tile(
             model, arr, device,
             use_tta=not args.no_tta,
@@ -209,7 +200,6 @@ def main():
         )
         total_t += time.time() - t0
 
-        # Requirement: Generates one restored .npy file for every input file.
         out_path = os.path.join(args.output_dir, filename)
         np.save(out_path, restored)
 
