@@ -184,13 +184,16 @@ python infer.py \
 
 ---
 
-## Full Evaluation (with TTA)
+## Full Evaluation (Final Submission Format)
 
-For maximum accuracy at submission time:
+For the final evaluation by the organizers, the required `run.py` script is provided which strictly adheres to the input-output requirements (.npy format, [0,1] float32 values, no NaNs/Infs).
+
 ```bash
-python evaluate.py \
-    --input_dir  dataset/Test_NoisyLR \
-    --output_dir predictions
+python run.py <input-dir> <output-dir>
+```
+Example:
+```bash
+python run.py dataset/Test_NoisyLR predictions
 ```
 
 ---
